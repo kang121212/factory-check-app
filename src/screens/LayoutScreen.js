@@ -292,13 +292,20 @@ export default function LayoutScreen({ navigation, route }) {
     const result = await ImagePicker.launchImageLibraryAsync({
       mediaTypes: ImagePicker.MediaTypeOptions.Images,
       allowsEditing: false,
-      quality: 0.8,
+      quality: 0.7,
+      base64: true,
     });
 
     if (!result.canceled && result.assets && result.assets.length > 0) {
-      const selectedUri = result.assets[0].uri;
-      setImageUri(selectedUri);
-      await saveLayoutStructure(selectedUri, zones, companyCode);
+      const asset = result.assets[0];
+      const mimeType = asset.mimeType || 'image/jpeg';
+      const persistentUri = asset.base64
+        ? `data:${mimeType};base64,${asset.base64}`
+        : asset.uri;
+
+      setImageUri(persistentUri);
+      await saveLayoutStructure(persistentUri, zones, companyCode);
+      showAlert('등록 완료', '도면 이미지가 저장되었습니다.');
     }
   };
 
