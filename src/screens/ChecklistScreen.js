@@ -11,7 +11,9 @@ import {
 } from 'react-native';
 import {
   getCurrentSession,
+  getCurrentInspectionDate,
   getCompanyLayoutKey,
+  getCompanyDailyInspectionKey,
   getCompanyLogsKey,
   getJsonStorage,
   setJsonStorage,
@@ -57,6 +59,16 @@ const GENERAL_TEMPLATE = [
   '구동부 소음 및 진동 상태',
 ];
 
+// 상태 호환 정규화: 'NORMAL' | 'ABNORMAL' | null
+const normalizeItemStatus = (item) => {
+  if (item?.status === 'NORMAL' || item?.status === 'ABNORMAL') {
+    return item.status;
+  }
+  if (item?.abnormal === true) return 'ABNORMAL';
+  if (item?.checked === true) return 'NORMAL';
+  return null;
+};
+
 export default function ChecklistScreen({ route, navigation }) {
   const {
     zoneId,
@@ -65,17 +77,24 @@ export default function ChecklistScreen({ route, navigation }) {
     memo: initialMemo = '',
     companyCode: paramCompanyCode,
     role: paramRole,
+    inspectionDate: paramDate,
     onSaved,
   } = route.params || {};
 
   const normalizeItems = (list) =>
-    (Array.isArray(list) ? list : []).map((item, idx) => ({
-      id: item.id ?? `item_${Date.now()}_${idx}`,
-      title: typeof item === 'string' ? item : item.title || '점검 항목',
-      checked: Boolean(item.checked),
-    }));
+    (Array.isArray(list) ? list : []).map((item, idx) => {
+      const st = normalizeItemStatus(item);
+      return {
+        id: item.id ?? `item_${Date.now()}_${idx}`,
+        title: typeof item === 'string' ? item : item.title || '점검 항목',
+        status: st, // 'NORMAL' | 'ABNORMAL' | null
+        checked: st === 'NORMAL',
+        abnormal: st === 'ABNORMAL',
+      };
+    });
 
   const [companyCode, setCompanyCode] = useState(paramCompanyCode || 'DEFAULT_CO');
+  const [inspectionDate, setInspectionDate] = useState(paramDate || '');
   const [role, setRole] = useState(paramRole || 'WORKER');
   const isAdmin = role === 'ADMIN';
 
@@ -98,9 +117,11 @@ export default function ChecklistScreen({ route, navigation }) {
       const session = await getCurrentSession();
       const activeCode = paramCompanyCode || session.companyCode;
       const activeRole = paramRole || session.role;
+      const activeDate = paramDate || (await getCurrentInspectionDate());
 
       setCompanyCode(activeCode);
       setRole(activeRole);
+      setInspectionDate(activeDate);
       if (activeRole !== 'ADMIN') {
         setIsManageMode(false);
       }
@@ -111,18 +132,29 @@ export default function ChecklistScreen({ route, navigation }) {
           matched.map((title, i) => ({
             id: `tpl_${Date.now()}_${i}`,
             title,
+            status: null,
             checked: false,
+            abnormal: false,
           }))
         );
       }
     };
     initSessionAndTemplate();
-  }, [paramCompanyCode, paramRole, zoneName]);
+  }, [paramCompanyCode, paramRole, paramDate, zoneName]);
 
-  const toggleCheck = (id) => {
+  const setItemCheckStatus = (id, nextStatus) => {
     if (isManageMode) return;
     setItems((prev) =>
-      prev.map((item) => (item.id === id ? { ...item, checked: !item.checked } : item))
+      prev.map((item) => {
+        if (item.id !== id) return item;
+        const resolved = item.status === nextStatus ? null : nextStatus;
+        return {
+          ...item,
+          status: resolved,
+          checked: resolved === 'NORMAL',
+          abnormal: resolved === 'ABNORMAL',
+        };
+      })
     );
   };
 
@@ -140,7 +172,9 @@ export default function ChecklistScreen({ route, navigation }) {
     const newItem = {
       id: `item_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       title: trimmed,
+      status: null,
       checked: false,
+      abnormal: false,
     };
 
     setItems((prev) => [...prev, newItem]);
@@ -165,7 +199,9 @@ export default function ChecklistScreen({ route, navigation }) {
       matched.map((title, idx) => ({
         id: `tpl_${Date.now()}_${idx}`,
         title,
+        status: null,
         checked: false,
+        abnormal: false,
       }))
     );
     showAlert('템플릿 적용', `'${zoneName}' 기준 기본 항목을 불러왔습니다.`);
@@ -175,24 +211,37 @@ export default function ChecklistScreen({ route, navigation }) {
     try {
       const session = await getCurrentSession();
       const targetCompany = paramCompanyCode || companyCode || session.companyCode;
+      const targetDate = paramDate || inspectionDate || (await getCurrentInspectionDate());
+
       const layoutKey = getCompanyLayoutKey(targetCompany);
+      const dailyKey = getCompanyDailyInspectionKey(targetCompany, targetDate);
       const logsKey = getCompanyLogsKey(targetCompany);
 
-      const allChecked = items.length > 0 && items.every((item) => item.checked);
+      const abnormalCount = items.filter((i) => normalizeItemStatus(i) === 'ABNORMAL').length;
+      const normalCount = items.filter((i) => normalizeItemStatus(i) === 'NORMAL').length;
+      const allNormal = items.length > 0 && normalCount === items.length;
+
+      const zoneStatus =
+        abnormalCount > 0
+          ? 'ABNORMAL'
+          : allNormal
+          ? 'NORMAL'
+          : 'ACTION_REQUIRED';
+
       const checkedAt = new Date().toISOString();
 
+      // 1) 회사 도면의 항목 정의(checklist) 최신화 (항목 추가/삭제 반영)
       const layoutData = await getJsonStorage(layoutKey, null);
       if (layoutData && Array.isArray(layoutData.zones) && zoneId) {
+        const cleanChecklist = items.map(({ id, title }) => ({
+          id,
+          title,
+          status: null,
+          checked: false,
+          abnormal: false,
+        }));
         const updatedZones = layoutData.zones.map((z) =>
-          z.id === zoneId
-            ? {
-                ...z,
-                checklist: items,
-                memo,
-                status: allChecked ? 'NORMAL' : 'ACTION_REQUIRED',
-                lastCheckedAt: checkedAt,
-              }
-            : z
+          z.id === zoneId ? { ...z, checklist: cleanChecklist } : z
         );
         await setJsonStorage(layoutKey, {
           ...layoutData,
@@ -200,18 +249,41 @@ export default function ChecklistScreen({ route, navigation }) {
         });
       }
 
+      // 2) 회사 + 날짜별 점검 상태 저장
+      const dailyMap = (await getJsonStorage(dailyKey, {})) || {};
+      if (zoneId) {
+        dailyMap[zoneId] = {
+          zoneId,
+          zoneName,
+          inspectionDate: targetDate,
+          checklist: items,
+          memo,
+          status: zoneStatus,
+          abnormalCount,
+          normalCount,
+          lastCheckedAt: checkedAt,
+        };
+        await setJsonStorage(dailyKey, dailyMap);
+      }
+
+      // 3) 회사별 점검 이력 로그 누적 저장
       const prevLogs = (await getJsonStorage(logsKey, [])) || [];
       const newLog = {
         id: `log_${Date.now()}`,
         companyCode: targetCompany,
+        inspectionDate: targetDate,
         inspectorId: session.userId || (isAdmin ? '관리자' : '현장작업자'),
         inspectorRole: role,
         zoneId: zoneId || null,
         zoneName,
         checkedAt,
-        allChecked,
+        status: zoneStatus,
+        hasAbnormal: abnormalCount > 0,
+        abnormalCount,
+        normalCount,
+        allChecked: allNormal,
         totalCount: items.length,
-        checkedCount: items.filter((i) => i.checked).length,
+        checkedCount: normalCount + abnormalCount,
         memo,
         items,
       };
@@ -221,9 +293,11 @@ export default function ChecklistScreen({ route, navigation }) {
         await onSaved();
       }
 
-      showAlert('저장 완료', `[${targetCompany}] ${zoneName} 점검 결과가 저장되었습니다.`, () => {
-        navigation.goBack();
-      });
+      showAlert(
+        '저장 완료',
+        `[${targetCompany} · ${targetDate}] ${zoneName} 점검 결과가 저장되었습니다.`,
+        () => navigation.goBack()
+      );
     } catch (err) {
       console.error('체크리스트 저장 오류:', err);
       showAlert('오류', '저장 중 문제가 발생했습니다.');
@@ -236,7 +310,7 @@ export default function ChecklistScreen({ route, navigation }) {
       return;
     }
 
-    const uncheckedCount = items.filter((item) => !item.checked).length;
+    const uncheckedCount = items.filter((item) => !normalizeItemStatus(item)).length;
     if (!isManageMode && uncheckedCount > 0) {
       if (Platform.OS === 'web') {
         if (
@@ -262,15 +336,17 @@ export default function ChecklistScreen({ route, navigation }) {
     commitSave();
   };
 
+  const abnormalTotal = items.filter((i) => normalizeItemStatus(i) === 'ABNORMAL').length;
+  const normalTotal = items.filter((i) => normalizeItemStatus(i) === 'NORMAL').length;
+
   return (
     <View style={styles.container}>
       <View style={styles.headerBox}>
         <Text style={styles.headerSub}>
-          [{companyCode}] · {isAdmin ? '관리자' : '현장 작업자(점검 전용)'}
+          [{companyCode}] · 📅 {inspectionDate} · {isAdmin ? '관리자' : '현장 작업자'}
         </Text>
         <Text style={styles.headerTitle}>⚙️ {zoneName}</Text>
 
-        {/* 관리자만 항목 편집 모드 전환 가능 */}
         {isAdmin && (
           <View style={styles.modeRow}>
             <TouchableOpacity
@@ -319,8 +395,8 @@ export default function ChecklistScreen({ route, navigation }) {
 
         <Text style={styles.sectionTitle}>
           {isAdmin && isManageMode
-            ? `등록된 점검 항목 (${items.length}개) — 우측 삭제로 제거 가능`
-            : `점검 항목 (${items.filter((i) => i.checked).length}/${items.length} 완료)`}
+            ? `등록된 점검 항목 (${items.length}개)`
+            : `점검 항목 (정상 ${normalTotal} · 이상있음 ${abnormalTotal} / 전체 ${items.length})`}
         </Text>
 
         {items.length === 0 ? (
@@ -328,43 +404,80 @@ export default function ChecklistScreen({ route, navigation }) {
             <Text style={styles.emptyText}>등록된 점검 항목이 없습니다.</Text>
           </View>
         ) : (
-          items.map((item) => (
-            <View
-              key={item.id}
-              style={[
-                styles.checkCard,
-                !(isAdmin && isManageMode) && item.checked && styles.checkCardDone,
-              ]}
-            >
-              <TouchableOpacity
-                style={styles.checkPressArea}
-                onPress={() => toggleCheck(item.id)}
-                disabled={isAdmin && isManageMode}
-                activeOpacity={0.7}
-              >
-                <Text style={styles.checkIcon}>
-                  {isAdmin && isManageMode ? '•' : item.checked ? '✅' : '⬜'}
-                </Text>
-                <Text
-                  style={[
-                    styles.checkText,
-                    !(isAdmin && isManageMode) && item.checked && styles.checkTextDone,
-                  ]}
-                >
-                  {item.title}
-                </Text>
-              </TouchableOpacity>
+          items.map((item) => {
+            const st = normalizeItemStatus(item);
+            const isNormal = st === 'NORMAL';
+            const isAbnormal = st === 'ABNORMAL';
 
-              {isAdmin && isManageMode && (
-                <TouchableOpacity
-                  style={styles.deleteBtn}
-                  onPress={() => handleDeleteItem(item.id)}
-                >
-                  <Text style={styles.deleteBtnText}>삭제</Text>
-                </TouchableOpacity>
-              )}
-            </View>
-          ))
+            return (
+              <View
+                key={item.id}
+                style={[
+                  styles.checkCard,
+                  !(isAdmin && isManageMode) && isNormal && styles.checkCardNormal,
+                  !(isAdmin && isManageMode) && isAbnormal && styles.checkCardAbnormal,
+                ]}
+              >
+                <View style={styles.itemLeft}>
+                  <Text
+                    style={[
+                      styles.checkText,
+                      !(isAdmin && isManageMode) && isAbnormal && styles.checkTextAbnormal,
+                    ]}
+                  >
+                    {item.title}
+                  </Text>
+                </View>
+
+                {isAdmin && isManageMode ? (
+                  <TouchableOpacity
+                    style={styles.deleteBtn}
+                    onPress={() => handleDeleteItem(item.id)}
+                  >
+                    <Text style={styles.deleteBtnText}>삭제</Text>
+                  </TouchableOpacity>
+                ) : (
+                  <View style={styles.choiceRow}>
+                    <TouchableOpacity
+                      style={[
+                        styles.choiceBtn,
+                        styles.normalBtn,
+                        isNormal && styles.normalBtnActive,
+                      ]}
+                      onPress={() => setItemCheckStatus(item.id, 'NORMAL')}
+                    >
+                      <Text
+                        style={[
+                          styles.choiceBtnText,
+                          isNormal && styles.choiceBtnTextActive,
+                        ]}
+                      >
+                        정상
+                      </Text>
+                    </TouchableOpacity>
+
+                    <TouchableOpacity
+                      style={[
+                        styles.choiceBtn,
+                        styles.abnormalBtn,
+                        isAbnormal && styles.abnormalBtnActive,
+                      ]}
+                      onPress={() => setItemCheckStatus(item.id, 'ABNORMAL')}
+                    >
+                      <Text
+                        style={[
+                          styles.choiceBtnText,
+                          isAbnormal && styles.choiceBtnTextActive,
+                        ]}
+                      >
+                        이상있음
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                )}
+              </View>
+            );
+          })
         )}
 
         <Text style={styles.sectionTitle}>특이사항 및 조치 메모</Text>
@@ -474,18 +587,49 @@ const styles = StyleSheet.create({
     marginBottom: 10,
     borderWidth: 1,
     borderColor: '#dfe4ea',
+    gap: 8,
   },
-  checkCardDone: { backgroundColor: '#e8f8f5', borderColor: '#2ed573' },
-  checkPressArea: { flexDirection: 'row', alignItems: 'center', flex: 1 },
-  checkIcon: { fontSize: 18, marginRight: 12 },
-  checkText: { fontSize: 15, color: '#2f3640', fontWeight: '500', flex: 1 },
-  checkTextDone: { color: '#27ae60', fontWeight: 'bold' },
+  checkCardNormal: {
+    backgroundColor: '#e8f8f5',
+    borderColor: '#2ed573',
+  },
+  checkCardAbnormal: {
+    backgroundColor: '#fff9db',
+    borderColor: '#f59f00',
+  },
+  itemLeft: { flex: 1 },
+  checkText: { fontSize: 14, color: '#2f3640', fontWeight: '600' },
+  checkTextAbnormal: { color: '#7c2d12', fontWeight: 'bold' },
+  choiceRow: { flexDirection: 'row', gap: 6 },
+  choiceBtn: {
+    paddingVertical: 7,
+    paddingHorizontal: 10,
+    borderRadius: 8,
+    borderWidth: 1,
+  },
+  normalBtn: {
+    backgroundColor: '#f8f9fa',
+    borderColor: '#ced4da',
+  },
+  normalBtnActive: {
+    backgroundColor: '#2ed573',
+    borderColor: '#27ae60',
+  },
+  abnormalBtn: {
+    backgroundColor: '#fff9db',
+    borderColor: '#fcc419',
+  },
+  abnormalBtnActive: {
+    backgroundColor: '#fab005',
+    borderColor: '#e67700',
+  },
+  choiceBtnText: { fontSize: 12, fontWeight: 'bold', color: '#495057' },
+  choiceBtnTextActive: { color: '#ffffff' },
   deleteBtn: {
     backgroundColor: '#ff4757',
     paddingVertical: 6,
     paddingHorizontal: 10,
     borderRadius: 6,
-    marginLeft: 8,
   },
   deleteBtnText: { color: '#ffffff', fontSize: 12, fontWeight: 'bold' },
   memoInput: {

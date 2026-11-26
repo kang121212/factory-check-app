@@ -3,7 +3,24 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 
 const CURRENT_COMPANY_KEY = '@factory_platform_current_company_v1';
 const CURRENT_SESSION_KEY = '@factory_platform_current_session_v1';
+const CURRENT_DATE_KEY = '@factory_platform_current_date_v1';
 const DEFAULT_COMPANY_CODE = 'DEFAULT_CO';
+
+export const getTodayDateKey = () => {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+};
+
+export const normalizeDateKey = (dateStr) => {
+  const cleaned = String(dateStr || '').trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(cleaned)) {
+    return cleaned;
+  }
+  return getTodayDateKey();
+};
 
 export const normalizeCompanyCode = (code) => {
   const cleaned = String(code || '')
@@ -58,20 +75,28 @@ export const setJsonStorage = async (key, value) => {
   }
 };
 
-// 현재 선택된 회사 코드 조회
 export const getCurrentCompanyCode = async () => {
   const saved = await getRawStorage(CURRENT_COMPANY_KEY);
   return normalizeCompanyCode(saved);
 };
 
-// 현재 회사 코드 저장
 export const setCurrentCompanyCode = async (companyCode) => {
   const normalized = normalizeCompanyCode(companyCode);
   await setRawStorage(CURRENT_COMPANY_KEY, normalized);
   return normalized;
 };
 
-// 로그인 세션(회사 코드, 아이디, 권한) 저장 및 조회
+export const getCurrentInspectionDate = async () => {
+  const saved = await getRawStorage(CURRENT_DATE_KEY);
+  return normalizeDateKey(saved);
+};
+
+export const setCurrentInspectionDate = async (dateStr) => {
+  const normalized = normalizeDateKey(dateStr);
+  await setRawStorage(CURRENT_DATE_KEY, normalized);
+  return normalized;
+};
+
 export const setCurrentSession = async ({ companyCode, userId = '', role = 'WORKER' }) => {
   const normalizedCode = await setCurrentCompanyCode(companyCode);
   const normalizedRole = normalizeRole(role);
@@ -100,12 +125,20 @@ export const clearCurrentSession = async () => {
   await removeRawStorage(CURRENT_SESSION_KEY);
 };
 
-// 회사별 스토리지 키 생성
+// 회사별 도면/핀 기본 구조 키
 export const getCompanyLayoutKey = (companyCode) => {
   const code = normalizeCompanyCode(companyCode);
   return `@factory_platform_${code}_layout_v1`;
 };
 
+// 회사 + 날짜별 구간 점검 상태 키
+export const getCompanyDailyInspectionKey = (companyCode, dateStr) => {
+  const code = normalizeCompanyCode(companyCode);
+  const dateKey = normalizeDateKey(dateStr);
+  return `@factory_platform_${code}_inspection_${dateKey}_v1`;
+};
+
+// 회사별 점검 이력 로그 키
 export const getCompanyLogsKey = (companyCode) => {
   const code = normalizeCompanyCode(companyCode);
   return `@factory_platform_${code}_logs_v1`;
