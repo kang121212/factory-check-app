@@ -82,8 +82,8 @@ export default function HistoryScreen({ route }) {
 
   const [companyCode, setCompanyCode] = useState('DEFAULT_CO');
   const [logs, setLogs] = useState([]);
-  const [filterMode, setFilterMode] = useState('ALL'); // 'ALL' | 'ABNORMAL_ONLY'
-  const [selectedDateFilter, setSelectedDateFilter] = useState(null); // null이면 전체 날짜
+  const [filterMode, setFilterMode] = useState('ALL');
+  const [selectedDateFilter, setSelectedDateFilter] = useState(null);
 
   const [calendarVisible, setCalendarVisible] = useState(false);
   const [calYear, setCalYear] = useState(initialParts.year);
@@ -118,7 +118,11 @@ export default function HistoryScreen({ route }) {
     } catch (e) {
       console.error('점검 이력 불러오기 실패:', e);
     }
-  }, [route?.params?.companyCode, route?.params?.inspectionDate, route?.params?.filterAbnormalOnly]);
+  }, [
+    route?.params?.companyCode,
+    route?.params?.inspectionDate,
+    route?.params?.filterAbnormalOnly,
+  ]);
 
   useFocusEffect(
     useCallback(() => {
@@ -159,6 +163,7 @@ export default function HistoryScreen({ route }) {
     try {
       const session = await getCurrentSession();
       const targetCompany = targetLog.companyCode || companyCode || session.companyCode;
+      const targetPlantId = targetLog.plantId || 'plant_main';
       const targetDate = normalizeDateKey(
         targetLog.inspectionDate || (await getCurrentInspectionDate())
       );
@@ -198,7 +203,11 @@ export default function HistoryScreen({ route }) {
       setLogs(updatedLogs);
 
       if (targetLog.zoneId) {
-        const dailyKey = getCompanyDailyInspectionKey(targetCompany, targetDate);
+        const dailyKey = getCompanyDailyInspectionKey(
+          targetCompany,
+          targetDate,
+          targetPlantId
+        );
         const dailyMap = (await getJsonStorage(dailyKey, {})) || {};
         const prevZoneRecord = dailyMap[targetLog.zoneId] || {};
 
@@ -206,8 +215,11 @@ export default function HistoryScreen({ route }) {
           ...prevZoneRecord,
           zoneId: targetLog.zoneId,
           zoneName: targetLog.zoneName,
+          plantId: targetPlantId,
+          plantName: targetLog.plantName || prevZoneRecord.plantName || '제1공장',
           inspectionDate: targetDate,
-          checklist: resolvedItems.length > 0 ? resolvedItems : prevZoneRecord.checklist || [],
+          checklist:
+            resolvedItems.length > 0 ? resolvedItems : prevZoneRecord.checklist || [],
           status: 'NORMAL',
           abnormalCount: 0,
           normalCount: resolvedItems.length,
@@ -251,7 +263,6 @@ export default function HistoryScreen({ route }) {
 
   const abnormalLogsCount = logs.filter((l) => isLogAbnormal(l)).length;
 
-  // 이상있음 모아보기는 날짜와 무관하게 전 날짜의 이상 기록을 표시
   const filteredLogs = logs.filter((log) => {
     if (filterMode === 'ABNORMAL_ONLY') {
       return isLogAbnormal(log);
@@ -277,7 +288,6 @@ export default function HistoryScreen({ route }) {
         </Text>
       </View>
 
-      {/* 전체 이력 / 이상있음 모아보기(전 날짜) */}
       <View style={styles.filterTabRow}>
         <TouchableOpacity
           style={[styles.filterTab, filterMode === 'ALL' && styles.filterTabActive]}
@@ -311,13 +321,14 @@ export default function HistoryScreen({ route }) {
         </TouchableOpacity>
       </View>
 
-      {/* 전체 이력 모드일 때만 캘린더 날짜 선택 제공 */}
       {filterMode === 'ALL' ? (
         <View style={styles.dateBar}>
           <TouchableOpacity style={styles.calendarSelectBtn} onPress={openCalendar}>
             <Text style={styles.calendarEmoji}>📅</Text>
             <Text style={styles.calendarSelectText}>
-              {selectedDateFilter ? `선택일: ${selectedDateFilter}` : '날짜 지정 (전체 날짜)'}
+              {selectedDateFilter
+                ? `선택일: ${selectedDateFilter}`
+                : '날짜 지정 (전체 날짜)'}
             </Text>
           </TouchableOpacity>
 
@@ -368,7 +379,10 @@ export default function HistoryScreen({ route }) {
             >
               <View style={styles.logTopRow}>
                 <View style={styles.logTitleWrap}>
-                  <Text style={styles.logZoneTitle}>{log.zoneName}</Text>
+                  <Text style={styles.logZoneTitle}>
+                    {log.plantName ? `[${log.plantName}] ` : ''}
+                    {log.zoneName}
+                  </Text>
                   <Text style={styles.logMeta}>
                     점검일: {log.inspectionDate || '-'} · 기록시각:{' '}
                     {formatDisplayDateTime(log.checkedAt)}
@@ -403,7 +417,10 @@ export default function HistoryScreen({ route }) {
                 <View style={styles.abnormalReasonBox}>
                   <Text style={styles.abnormalReasonLabel}>이상 체크 항목:</Text>
                   {abnormalItemNames.map((name, idx) => (
-                    <Text key={`${log.id}_ab_${idx}`} style={styles.abnormalReasonItem}>
+                    <Text
+                      key={`${log.id}_ab_${idx}`}
+                      style={styles.abnormalReasonItem}
+                    >
                       • {name}
                     </Text>
                   ))}
@@ -434,7 +451,6 @@ export default function HistoryScreen({ route }) {
         })
       )}
 
-      {/* 달력 모달 */}
       <Modal
         visible={calendarVisible}
         transparent
@@ -540,8 +556,18 @@ const styles = StyleSheet.create({
     borderRadius: 12,
     marginBottom: 12,
   },
-  companyLabel: { color: '#00d2d3', fontSize: 12, fontWeight: 'bold', marginBottom: 4 },
-  summaryTitle: { color: '#ffffff', fontSize: 20, fontWeight: 'bold', marginBottom: 4 },
+  companyLabel: {
+    color: '#00d2d3',
+    fontSize: 12,
+    fontWeight: 'bold',
+    marginBottom: 4,
+  },
+  summaryTitle: {
+    color: '#ffffff',
+    fontSize: 20,
+    fontWeight: 'bold',
+    marginBottom: 4,
+  },
   summaryDesc: { color: '#dcdde1', fontSize: 13 },
   filterTabRow: { flexDirection: 'row', gap: 8, marginBottom: 10 },
   filterTab: {
@@ -605,7 +631,12 @@ const styles = StyleSheet.create({
     borderColor: '#dcdde1',
     alignItems: 'center',
   },
-  emptyTitle: { fontSize: 16, fontWeight: 'bold', color: '#2f3640', marginBottom: 6 },
+  emptyTitle: {
+    fontSize: 16,
+    fontWeight: 'bold',
+    color: '#2f3640',
+    marginBottom: 6,
+  },
   emptyDesc: { fontSize: 13, color: '#718093', textAlign: 'center' },
   logCard: {
     backgroundColor: '#ffffff',
@@ -632,7 +663,12 @@ const styles = StyleSheet.create({
     marginBottom: 8,
   },
   logTitleWrap: { flex: 1 },
-  logZoneTitle: { fontSize: 16, fontWeight: 'bold', color: '#2f3640', marginBottom: 4 },
+  logZoneTitle: {
+    fontSize: 16,
+    fontWeight: 'bold',
+    color: '#2f3640',
+    marginBottom: 4,
+  },
   logMeta: { fontSize: 12, color: '#57606f', marginBottom: 2 },
   statusBadge: {
     paddingVertical: 5,

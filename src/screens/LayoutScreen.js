@@ -20,8 +20,11 @@ import {
   setCurrentInspectionDate,
   normalizeDateKey,
   getTodayDateKey,
+  getCompanyPlantsKey,
   getCompanyLayoutKey,
   getCompanyDailyInspectionKey,
+  getCompanyWorkerIds,
+  ensureCompanyPlants,
   getJsonStorage,
   setJsonStorage,
 } from '../utils/tenantStorage';
@@ -70,8 +73,21 @@ const clampOrderNumber = (rawValue, minOrder, maxOrder, fallbackOrder) => {
 
 export default function LayoutScreen({ navigation, route }) {
   const [companyCode, setCompanyCode] = useState('DEFAULT_CO');
+  const [userId, setUserId] = useState('');
   const [role, setRole] = useState('WORKER');
   const isAdmin = role === 'ADMIN';
+
+  const [plants, setPlants] = useState([]);
+  const [selectedPlantId, setSelectedPlantId] = useState('plant_main');
+  const [companyWorkers, setCompanyWorkers] = useState([]);
+
+  const [addPlantModalVisible, setAddPlantModalVisible] = useState(false);
+  const [newPlantNameInput, setNewPlantNameInput] = useState('');
+  const [newPlantWorkers, setNewPlantWorkers] = useState([]);
+
+  const [assignModalVisible, setAssignModalVisible] = useState(false);
+  const [assignTargetPlant, setAssignTargetPlant] = useState(null);
+  const [assignSelectedWorkers, setAssignSelectedWorkers] = useState([]);
 
   const todayKey = getTodayDateKey();
   const [inspectionDate, setInspectionDate] = useState(todayKey);
@@ -88,13 +104,11 @@ export default function LayoutScreen({ navigation, route }) {
   const [canvasSize, setCanvasSize] = useState({ width: 0, height: 0 });
   const mapRef = useRef(null);
 
-  // 새 핀 추가 모달 상태
   const [modalVisible, setModalVisible] = useState(false);
   const [pendingCoord, setPendingCoord] = useState(null);
   const [zoneNameInput, setZoneNameInput] = useState('');
   const [newOrderInput, setNewOrderInput] = useState('1');
 
-  // 기존 핀 수정 모달 상태
   const [editModalVisible, setEditModalVisible] = useState(false);
   const [editingZoneId, setEditingZoneId] = useState(null);
   const [editNameInput, setEditNameInput] = useState('');
@@ -138,18 +152,29 @@ export default function LayoutScreen({ navigation, route }) {
     });
   };
 
+  const getAccessiblePlants = (allPlants, activeRole, currentUserId) => {
+    const list = Array.isArray(allPlants) ? allPlants : [];
+    if (activeRole === 'ADMIN') return list;
+    return list.filter((p) => {
+      const assigned = Array.isArray(p.assignedWorkers) ? p.assignedWorkers : [];
+      return currentUserId && assigned.includes(currentUserId);
+    });
+  };
+
   const loadLayoutData = useCallback(
-    async (overrideDate) => {
+    async (overrideDate, overridePlantId) => {
       try {
         const session = await getCurrentSession();
         const activeCode = route?.params?.companyCode || session.companyCode;
         const activeRole = route?.params?.role || session.role;
+        const activeUserId = route?.params?.userId || session.userId || '';
         const activeDate = overrideDate
           ? await setCurrentInspectionDate(overrideDate)
           : await getCurrentInspectionDate();
 
         setCompanyCode(activeCode);
         setRole(activeRole);
+        setUserId(activeUserId);
         setInspectionDate(activeDate);
 
         const parts = formatDateParts(activeDate);
@@ -161,8 +186,33 @@ export default function LayoutScreen({ navigation, route }) {
           setIsEditMode(false);
         }
 
-        const layoutKey = getCompanyLayoutKey(activeCode);
-        const dailyKey = getCompanyDailyInspectionKey(activeCode, activeDate);
+        const [allPlants, workers] = await Promise.all([
+          ensureCompanyPlants(activeCode),
+          getCompanyWorkerIds(activeCode),
+        ]);
+
+        setCompanyWorkers(workers);
+        const visiblePlants = getAccessiblePlants(allPlants, activeRole, activeUserId);
+        setPlants(visiblePlants);
+
+        if (visiblePlants.length === 0) {
+          setSelectedPlantId('');
+          setImageUri(null);
+          setZones([]);
+          return;
+        }
+
+        const candidateId = overridePlantId || selectedPlantId;
+        const activePlant =
+          visiblePlants.find((p) => p.id === candidateId) || visiblePlants[0];
+        setSelectedPlantId(activePlant.id);
+
+        const layoutKey = getCompanyLayoutKey(activeCode, activePlant.id);
+        const dailyKey = getCompanyDailyInspectionKey(
+          activeCode,
+          activeDate,
+          activePlant.id
+        );
 
         const [parsedLayout, dailyMap] = await Promise.all([
           getJsonStorage(layoutKey, null),
@@ -180,7 +230,7 @@ export default function LayoutScreen({ navigation, route }) {
         console.error('레이아웃 불러오기 실패:', e);
       }
     },
-    [route?.params?.companyCode, route?.params?.role]
+    [route?.params?.companyCode, route?.params?.role, route?.params?.userId, selectedPlantId]
   );
 
   useFocusEffect(
@@ -188,6 +238,87 @@ export default function LayoutScreen({ navigation, route }) {
       loadLayoutData();
     }, [loadLayoutData])
   );
+
+  const currentPlant =
+    plants.find((p) => p.id === selectedPlantId) || plants[0] || null;
+
+  const toggleWorkerInList = (list, targetWorkerId) => {
+    if (list.includes(targetWorkerId)) {
+      return list.filter((id) => id !== targetWorkerId);
+    }
+    return [...list, targetWorkerId];
+  };
+
+  const openAddPlantModal = async () => {
+    if (!isAdmin) return;
+    const workers = await getCompanyWorkerIds(companyCode);
+    setCompanyWorkers(workers);
+    setNewPlantNameInput('');
+    setNewPlantWorkers([]);
+    setAddPlantModalVisible(true);
+  };
+
+  const handleConfirmAddPlant = async () => {
+    if (!isAdmin) return;
+    const trimmedName = newPlantNameInput.trim();
+    if (!trimmedName) {
+      showAlert('입력 확인', '추가할 공장 이름을 입력해주세요. (예: 제2공장, 도장공장)');
+      return;
+    }
+
+    const plantsKey = getCompanyPlantsKey(companyCode);
+    const currentAllPlants = await ensureCompanyPlants(companyCode);
+    const newPlant = {
+      id: `plant_${Date.now()}`,
+      name: trimmedName,
+      assignedWorkers: newPlantWorkers,
+      createdAt: new Date().toISOString(),
+    };
+
+    const nextAllPlants = [...currentAllPlants, newPlant];
+    await setJsonStorage(plantsKey, nextAllPlants);
+
+    setAddPlantModalVisible(false);
+    setNewPlantNameInput('');
+    setNewPlantWorkers([]);
+    await loadLayoutData(inspectionDate, newPlant.id);
+    showAlert(
+      '공장 추가 완료',
+      `'${trimmedName}' 공장이 등록되었습니다. 도면을 등록하고 점검 핀을 배치하세요.`
+    );
+  };
+
+  const openAssignWorkersModal = async (plant) => {
+    if (!isAdmin || !plant) return;
+    const workers = await getCompanyWorkerIds(companyCode);
+    setCompanyWorkers(workers);
+    setAssignTargetPlant(plant);
+    setAssignSelectedWorkers(
+      Array.isArray(plant.assignedWorkers) ? plant.assignedWorkers : []
+    );
+    setAssignModalVisible(true);
+  };
+
+  const handleSavePlantWorkers = async () => {
+    if (!isAdmin || !assignTargetPlant) return;
+    const plantsKey = getCompanyPlantsKey(companyCode);
+    const currentAllPlants = await ensureCompanyPlants(companyCode);
+
+    const updatedAllPlants = currentAllPlants.map((p) =>
+      p.id === assignTargetPlant.id
+        ? { ...p, assignedWorkers: assignSelectedWorkers }
+        : p
+    );
+
+    await setJsonStorage(plantsKey, updatedAllPlants);
+    setAssignModalVisible(false);
+    setAssignTargetPlant(null);
+    await loadLayoutData(inspectionDate, assignTargetPlant.id);
+    showAlert(
+      '담당자 지정 완료',
+      `'${assignTargetPlant.name}' 공장의 담당 작업자가 업데이트되었습니다.`
+    );
+  };
 
   const openCalendarModal = () => {
     const parts = formatDateParts(inspectionDate);
@@ -215,16 +346,20 @@ export default function LayoutScreen({ navigation, route }) {
     setSelectedCalDate(targetDateKey);
     const normalized = await setCurrentInspectionDate(targetDateKey);
     setCalendarVisible(false);
-    await loadLayoutData(normalized);
+    await loadLayoutData(normalized, selectedPlantId);
   };
 
   const executeResetDailyInspection = async () => {
-    if (!isAdmin) {
+    if (!isAdmin || !currentPlant) {
       showAlert('권한 없음', '점검 상태 초기화는 관리자만 가능합니다.');
       return;
     }
     try {
-      const dailyKey = getCompanyDailyInspectionKey(companyCode, inspectionDate);
+      const dailyKey = getCompanyDailyInspectionKey(
+        companyCode,
+        inspectionDate,
+        currentPlant.id
+      );
       await setJsonStorage(dailyKey, {});
       setZones((prev) =>
         prev.map((z) => ({
@@ -237,7 +372,7 @@ export default function LayoutScreen({ navigation, route }) {
       );
       showAlert(
         '초기화 완료',
-        `${inspectionDate} 점검 상태가 모두 미점검으로 초기화되었습니다.`
+        `${currentPlant.name} (${inspectionDate}) 점검 상태가 미점검으로 초기화되었습니다.`
       );
     } catch (e) {
       console.error('일일 점검 초기화 실패:', e);
@@ -246,11 +381,11 @@ export default function LayoutScreen({ navigation, route }) {
   };
 
   const handleResetDailyInspection = () => {
-    if (!isAdmin) {
+    if (!isAdmin || !currentPlant) {
       showAlert('권한 없음', '점검 상태 초기화는 관리자만 가능합니다.');
       return;
     }
-    const msg = `${inspectionDate} 날짜의 모든 구간 점검 상태를 미점검으로 초기화할까요?`;
+    const msg = `${currentPlant.name}의 ${inspectionDate} 점검 상태를 미점검으로 초기화할까요?`;
     if (Platform.OS === 'web') {
       if (window.confirm(msg)) {
         executeResetDailyInspection();
@@ -263,13 +398,18 @@ export default function LayoutScreen({ navigation, route }) {
     }
   };
 
-  const saveLayoutStructure = async (nextImageUri, nextZones, targetCode = companyCode) => {
-    if (!isAdmin) {
+  const saveLayoutStructure = async (
+    nextImageUri,
+    nextZones,
+    targetCode = companyCode,
+    targetPlantId = selectedPlantId
+  ) => {
+    if (!isAdmin || !targetPlantId) {
       showAlert('권한 없음', '도면 및 핀 수정은 관리자만 가능합니다.');
       return;
     }
     try {
-      const layoutKey = getCompanyLayoutKey(targetCode);
+      const layoutKey = getCompanyLayoutKey(targetCode, targetPlantId);
       const cleanZones = nextZones.map(
         ({ status, memo, abnormalCount, lastCheckedAt, ...rest }) => rest
       );
@@ -284,7 +424,7 @@ export default function LayoutScreen({ navigation, route }) {
   };
 
   const pickLayoutImage = async () => {
-    if (!isAdmin) {
+    if (!isAdmin || !currentPlant) {
       showAlert('권한 없음', '도면 이미지는 관리자만 등록/변경할 수 있습니다.');
       return;
     }
@@ -304,13 +444,13 @@ export default function LayoutScreen({ navigation, route }) {
         : asset.uri;
 
       setImageUri(persistentUri);
-      await saveLayoutStructure(persistentUri, zones, companyCode);
-      showAlert('등록 완료', '도면 이미지가 저장되었습니다.');
+      await saveLayoutStructure(persistentUri, zones, companyCode, currentPlant.id);
+      showAlert('등록 완료', `${currentPlant.name} 도면 이미지가 저장되었습니다.`);
     }
   };
 
   const handleMapPress = (event) => {
-    if (!isAdmin || !isEditMode || !imageUri) return;
+    if (!isAdmin || !isEditMode || !imageUri || !currentPlant) return;
 
     const native = event?.nativeEvent || {};
     const fallbackWidth = canvasSize.width || 300;
@@ -371,7 +511,7 @@ export default function LayoutScreen({ navigation, route }) {
   };
 
   const handleConfirmAddZone = async () => {
-    if (!isAdmin || !isEditMode) {
+    if (!isAdmin || !isEditMode || !currentPlant) {
       showAlert('편집 모드 필요', '핀 추가는 관리자 편집 모드에서만 가능합니다.');
       return;
     }
@@ -401,7 +541,7 @@ export default function LayoutScreen({ navigation, route }) {
     updatedZones.splice(insertIndex, 0, newZone);
 
     setZones(updatedZones);
-    await saveLayoutStructure(imageUri, updatedZones, companyCode);
+    await saveLayoutStructure(imageUri, updatedZones, companyCode, currentPlant.id);
 
     setModalVisible(false);
     setPendingCoord(null);
@@ -418,7 +558,7 @@ export default function LayoutScreen({ navigation, route }) {
   };
 
   const handleConfirmEditZone = async () => {
-    if (!isAdmin || !isEditMode || !editingZoneId) return;
+    if (!isAdmin || !isEditMode || !editingZoneId || !currentPlant) return;
     const trimmedName = editNameInput.trim();
     if (!trimmedName) {
       showAlert('알림', '구간 이름을 입력해주세요.');
@@ -442,29 +582,33 @@ export default function LayoutScreen({ navigation, route }) {
     working.splice(targetIndex, 0, targetZone);
 
     setZones(working);
-    await saveLayoutStructure(imageUri, working, companyCode);
+    await saveLayoutStructure(imageUri, working, companyCode, currentPlant.id);
 
     setEditModalVisible(false);
     setEditingZoneId(null);
   };
 
   const handleDeleteZone = async (zone) => {
-    if (!isAdmin || !isEditMode) return;
+    if (!isAdmin || !isEditMode || !currentPlant) return;
     const filtered = zones.filter((z) => z.id !== zone.id);
     setZones(filtered);
-    await saveLayoutStructure(imageUri, filtered, companyCode);
+    await saveLayoutStructure(imageUri, filtered, companyCode, currentPlant.id);
   };
 
   const openChecklist = (zone) => {
+    if (!currentPlant) return;
     navigation.navigate('Checklist', {
       zoneId: zone.id,
       zoneName: zone.name,
+      plantId: currentPlant.id,
+      plantName: currentPlant.name,
       checklist: zone.checklist,
       memo: zone.memo || '',
       companyCode,
       role,
+      userId,
       inspectionDate,
-      onSaved: () => loadLayoutData(inspectionDate),
+      onSaved: () => loadLayoutData(inspectionDate, currentPlant.id),
     });
   };
 
@@ -527,10 +671,79 @@ export default function LayoutScreen({ navigation, route }) {
 
   return (
     <ScrollView contentContainerStyle={styles.container}>
-      {/* 화면 맨 위 회사 이름 강조 배너 */}
       <View style={styles.companyHeroBanner}>
-        <Text style={styles.companyHeroTag}>현재 접속 회사</Text>
+        <Text style={styles.companyHeroTag}>
+          현재 접속 회사 · {currentPlant ? currentPlant.name : '공장 미선택'}
+        </Text>
         <Text style={styles.companyHeroName}>{companyCode}</Text>
+      </View>
+
+      <View style={styles.plantSectionCard}>
+        <View style={styles.plantHeaderRow}>
+          <Text style={styles.plantSectionTitle}>
+            {isAdmin ? '공장 선택 및 관리' : '담당 공장 선택'}
+          </Text>
+          {isAdmin && (
+            <TouchableOpacity style={styles.addPlantBtn} onPress={openAddPlantModal}>
+              <Text style={styles.addPlantBtnText}>+ 공장 추가</Text>
+            </TouchableOpacity>
+          )}
+        </View>
+
+        {plants.length === 0 ? (
+          <Text style={styles.noAssignedPlantText}>
+            {isAdmin
+              ? '등록된 공장이 없습니다. [+ 공장 추가]로 공장을 만들어 주세요.'
+              : `'${userId || '현재 계정'}'에게 배정된 공장이 없습니다. 관리자에게 담당 공장 배정을 요청해 주세요.`}
+          </Text>
+        ) : (
+          <>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.plantChipRow}
+            >
+              {plants.map((plant) => {
+                const active = plant.id === selectedPlantId;
+                return (
+                  <TouchableOpacity
+                    key={plant.id}
+                    style={[styles.plantChip, active && styles.plantChipActive]}
+                    onPress={() => loadLayoutData(inspectionDate, plant.id)}
+                  >
+                    <Text
+                      style={[
+                        styles.plantChipText,
+                        active && styles.plantChipTextActive,
+                      ]}
+                    >
+                      {plant.name}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </ScrollView>
+
+            {currentPlant && (
+              <View style={styles.assignedInfoRow}>
+                <Text style={styles.assignedInfoText}>
+                  담당 작업자:{' '}
+                  {(currentPlant.assignedWorkers || []).length > 0
+                    ? currentPlant.assignedWorkers.join(', ')
+                    : '미지정'}
+                </Text>
+                {isAdmin && (
+                  <TouchableOpacity
+                    style={styles.assignWorkerBtn}
+                    onPress={() => openAssignWorkersModal(currentPlant)}
+                  >
+                    <Text style={styles.assignWorkerBtnText}>담당 작업자 지정</Text>
+                  </TouchableOpacity>
+                )}
+              </View>
+            )}
+          </>
+        )}
       </View>
 
       <View style={styles.topDateBar}>
@@ -545,7 +758,8 @@ export default function LayoutScreen({ navigation, route }) {
       </View>
 
       <Text style={styles.subtitle}>
-        권한: <Text style={styles.roleHighlight}>{isAdmin ? '관리자' : '현장 작업자'}</Text>
+        계정: <Text style={styles.roleHighlight}>{userId || '-'}</Text> (
+        <Text style={styles.roleHighlight}>{isAdmin ? '관리자' : '현장 작업자'}</Text>)
         {zones.length > 0 &&
           ` · 진행 ${completedCount}/${zones.length} · 이상 ${abnormalZonesCount}곳`}
       </Text>
@@ -556,6 +770,8 @@ export default function LayoutScreen({ navigation, route }) {
           onPress={() =>
             navigation.navigate('History', {
               companyCode,
+              plantId: currentPlant?.id,
+              plantName: currentPlant?.name,
               inspectionDate,
               filterAbnormalOnly: false,
             })
@@ -569,6 +785,8 @@ export default function LayoutScreen({ navigation, route }) {
           onPress={() =>
             navigation.navigate('History', {
               companyCode,
+              plantId: currentPlant?.id,
+              plantName: currentPlant?.name,
               inspectionDate,
               filterAbnormalOnly: true,
             })
@@ -580,7 +798,7 @@ export default function LayoutScreen({ navigation, route }) {
         </TouchableOpacity>
       </View>
 
-      {zones.length > 0 && !(isAdmin && isEditMode) && (
+      {currentPlant && zones.length > 0 && !(isAdmin && isEditMode) && (
         <View style={[styles.nextBanner, !nextTargetZone && styles.nextBannerDone]}>
           <View style={styles.nextBannerTextWrap}>
             <Text style={styles.nextBannerLabel}>
@@ -588,8 +806,8 @@ export default function LayoutScreen({ navigation, route }) {
             </Text>
             <Text style={styles.nextBannerValue}>
               {nextTargetZone
-                ? `#${nextTargetIndex + 1} ${nextTargetZone.name} 핀을 먼저 점검하세요`
-                : `${inspectionDate} 모든 점검 순서가 완료되었습니다.`}
+                ? `[${currentPlant.name}] #${nextTargetIndex + 1} ${nextTargetZone.name} 핀을 먼저 점검하세요`
+                : `[${currentPlant.name}] ${inspectionDate} 모든 점검 순서가 완료되었습니다.`}
             </Text>
           </View>
           {nextTargetZone && (
@@ -603,12 +821,12 @@ export default function LayoutScreen({ navigation, route }) {
         </View>
       )}
 
-      {isAdmin && (
+      {isAdmin && currentPlant && (
         <>
           <View style={styles.toolbar}>
             <TouchableOpacity style={styles.uploadBtn} onPress={pickLayoutImage}>
               <Text style={styles.btnText}>
-                {imageUri ? '도면 이미지 변경' : '+ 도면 이미지 등록'}
+                {imageUri ? `${currentPlant.name} 도면 변경` : `+ ${currentPlant.name} 도면 등록`}
               </Text>
             </TouchableOpacity>
 
@@ -630,7 +848,7 @@ export default function LayoutScreen({ navigation, route }) {
             onPress={handleResetDailyInspection}
           >
             <Text style={styles.resetDayBtnText}>
-              {inspectionDate} 점검 상태 미점검으로 초기화
+              {currentPlant.name} · {inspectionDate} 점검 상태 초기화
             </Text>
           </TouchableOpacity>
         </>
@@ -655,7 +873,16 @@ export default function LayoutScreen({ navigation, route }) {
         </View>
       </View>
 
-      {imageUri ? (
+      {!currentPlant ? (
+        <View style={styles.emptyBox}>
+          <Text style={styles.emptyTitle}>표시할 공장이 없습니다</Text>
+          <Text style={styles.emptyDesc}>
+            {isAdmin
+              ? '[+ 공장 추가] 버튼으로 공장을 등록해 주세요.'
+              : '관리자가 공장을 추가하고 담당 작업자로 지정해야 표시됩니다.'}
+          </Text>
+        </View>
+      ) : imageUri ? (
         <View
           ref={mapRef}
           style={styles.mapWrapper}
@@ -705,17 +932,19 @@ export default function LayoutScreen({ navigation, route }) {
         </View>
       ) : (
         <View style={styles.emptyBox}>
-          <Text style={styles.emptyTitle}>등록된 공장 도면이 없습니다</Text>
+          <Text style={styles.emptyTitle}>{currentPlant.name} 도면이 없습니다</Text>
           <Text style={styles.emptyDesc}>
             {isAdmin
-              ? '상단에서 도면 이미지를 등록해주세요.'
+              ? '상단에서 해당 공장의 도면 이미지를 등록해주세요.'
               : '관리자가 도면을 등록한 뒤 점검을 진행할 수 있습니다.'}
           </Text>
         </View>
       )}
 
       <View style={styles.zoneListBox}>
-        <Text style={styles.sectionTitle}>점검 순서 목록 ({zones.length}곳)</Text>
+        <Text style={styles.sectionTitle}>
+          {currentPlant ? `${currentPlant.name} 점검 순서` : '점검 순서'} ({zones.length}곳)
+        </Text>
         {zones.length === 0 ? (
           <Text style={styles.emptyListText}>등록된 점검 구간이 없습니다.</Text>
         ) : (
@@ -796,6 +1025,153 @@ export default function LayoutScreen({ navigation, route }) {
           })
         )}
       </View>
+
+      <Modal
+        visible={addPlantModalVisible && isAdmin}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setAddPlantModalVisible(false)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <Text style={styles.modalTitle}>새 공장 추가 및 담당자 지정</Text>
+            <Text style={styles.modalCoord}>
+              [{companyCode}] 회사에 새 공장을 만들고 점검할 작업자를 선택하세요.
+            </Text>
+
+            <Text style={styles.fieldLabel}>공장 이름 *</Text>
+            <TextInput
+              style={styles.modalInput}
+              placeholder="예: 제2공장, 도장공장"
+              placeholderTextColor="#a4b0be"
+              value={newPlantNameInput}
+              onChangeText={setNewPlantNameInput}
+              autoFocus
+            />
+
+            <Text style={styles.fieldLabel}>담당 작업자 선택 (다중 선택 가능)</Text>
+            {companyWorkers.length === 0 ? (
+              <Text style={styles.noWorkerHint}>
+                등록된 작업자 계정이 없습니다. 작업자 회원가입 후 언제든 지정할 수 있습니다.
+              </Text>
+            ) : (
+              <View style={styles.workerChipWrap}>
+                {companyWorkers.map((wId) => {
+                  const checked = newPlantWorkers.includes(wId);
+                  return (
+                    <TouchableOpacity
+                      key={`new_${wId}`}
+                      style={[
+                        styles.workerChip,
+                        checked && styles.workerChipActive,
+                      ]}
+                      onPress={() =>
+                        setNewPlantWorkers((prev) => toggleWorkerInList(prev, wId))
+                      }
+                    >
+                      <Text
+                        style={[
+                          styles.workerChipText,
+                          checked && styles.workerChipTextActive,
+                        ]}
+                      >
+                        {checked ? '✓ ' : ''}
+                        {wId}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            )}
+
+            <View style={styles.modalActions}>
+              <TouchableOpacity
+                style={styles.cancelBtn}
+                onPress={() => setAddPlantModalVisible(false)}
+              >
+                <Text style={styles.cancelBtnText}>취소</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.confirmBtn}
+                onPress={handleConfirmAddPlant}
+              >
+                <Text style={styles.btnText}>공장 등록</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+
+      <Modal
+        visible={assignModalVisible && isAdmin}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setAssignModalVisible(false)}
+      >
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <Text style={styles.modalTitle}>
+              {assignTargetPlant
+                ? `${assignTargetPlant.name} 담당 작업자 지정`
+                : '담당 작업자 지정'}
+            </Text>
+            <Text style={styles.modalCoord}>
+              선택된 작업자만 이 공장을 조회하고 점검할 수 있습니다.
+            </Text>
+
+            {companyWorkers.length === 0 ? (
+              <Text style={styles.noWorkerHint}>
+                [{companyCode}] 회사에 등록된 작업자 계정이 없습니다.
+              </Text>
+            ) : (
+              <View style={styles.workerChipWrap}>
+                {companyWorkers.map((wId) => {
+                  const checked = assignSelectedWorkers.includes(wId);
+                  return (
+                    <TouchableOpacity
+                      key={`assign_${wId}`}
+                      style={[
+                        styles.workerChip,
+                        checked && styles.workerChipActive,
+                      ]}
+                      onPress={() =>
+                        setAssignSelectedWorkers((prev) =>
+                          toggleWorkerInList(prev, wId)
+                        )
+                      }
+                    >
+                      <Text
+                        style={[
+                          styles.workerChipText,
+                          checked && styles.workerChipTextActive,
+                        ]}
+                      >
+                        {checked ? '✓ ' : ''}
+                        {wId}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            )}
+
+            <View style={styles.modalActions}>
+              <TouchableOpacity
+                style={styles.cancelBtn}
+                onPress={() => setAssignModalVisible(false)}
+              >
+                <Text style={styles.cancelBtnText}>취소</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.confirmBtn}
+                onPress={handleSavePlantWorkers}
+              >
+                <Text style={styles.btnText}>담당자 저장</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
 
       <Modal
         visible={calendarVisible}
@@ -1085,6 +1461,126 @@ const styles = StyleSheet.create({
     fontSize: 28,
     fontWeight: '900',
     letterSpacing: 0.5,
+  },
+  plantSectionCard: {
+    backgroundColor: '#ffffff',
+    borderRadius: 12,
+    padding: 14,
+    borderWidth: 1,
+    borderColor: '#dcdde1',
+    marginBottom: 10,
+  },
+  plantHeaderRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 10,
+  },
+  plantSectionTitle: {
+    fontSize: 14,
+    fontWeight: 'bold',
+    color: '#2f3640',
+  },
+  addPlantBtn: {
+    backgroundColor: '#3742fa',
+    paddingVertical: 6,
+    paddingHorizontal: 11,
+    borderRadius: 8,
+  },
+  addPlantBtnText: {
+    color: '#ffffff',
+    fontSize: 12,
+    fontWeight: 'bold',
+  },
+  plantChipRow: {
+    gap: 8,
+    paddingBottom: 6,
+  },
+  plantChip: {
+    paddingVertical: 8,
+    paddingHorizontal: 14,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#dcdde1',
+    backgroundColor: '#f8f9fa',
+  },
+  plantChipActive: {
+    backgroundColor: '#2f3640',
+    borderColor: '#2f3640',
+  },
+  plantChipText: {
+    fontSize: 13,
+    fontWeight: 'bold',
+    color: '#2f3640',
+  },
+  plantChipTextActive: {
+    color: '#ffffff',
+  },
+  assignedInfoRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginTop: 8,
+    paddingTop: 8,
+    borderTopWidth: 1,
+    borderTopColor: '#f1f2f6',
+    gap: 8,
+  },
+  assignedInfoText: {
+    flex: 1,
+    fontSize: 12,
+    color: '#57606f',
+    fontWeight: '600',
+  },
+  assignWorkerBtn: {
+    backgroundColor: '#eef2ff',
+    borderWidth: 1,
+    borderColor: '#3742fa',
+    paddingVertical: 5,
+    paddingHorizontal: 10,
+    borderRadius: 7,
+  },
+  assignWorkerBtnText: {
+    color: '#3742fa',
+    fontSize: 12,
+    fontWeight: 'bold',
+  },
+  noAssignedPlantText: {
+    fontSize: 12,
+    color: '#718093',
+    lineHeight: 18,
+  },
+  workerChipWrap: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 8,
+    marginBottom: 16,
+  },
+  workerChip: {
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#dcdde1',
+    backgroundColor: '#f8f9fa',
+  },
+  workerChipActive: {
+    backgroundColor: '#27ae60',
+    borderColor: '#27ae60',
+  },
+  workerChipText: {
+    fontSize: 13,
+    fontWeight: 'bold',
+    color: '#2f3640',
+  },
+  workerChipTextActive: {
+    color: '#ffffff',
+  },
+  noWorkerHint: {
+    fontSize: 12,
+    color: '#718093',
+    marginBottom: 16,
+    lineHeight: 18,
   },
   topDateBar: {
     flexDirection: 'row',

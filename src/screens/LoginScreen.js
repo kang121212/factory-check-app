@@ -12,6 +12,8 @@ import {
 } from 'react-native';
 import { useFocusEffect } from '@react-navigation/native';
 import {
+  USERS_STORAGE_KEY,
+  COMPANIES_STORAGE_KEY,
   getCurrentSession,
   setCurrentSession,
   normalizeCompanyCode,
@@ -20,24 +22,20 @@ import {
   setJsonStorage,
 } from '../utils/tenantStorage';
 
-const USERS_STORAGE_KEY = '@factory_platform_users_v1';
-const COMPANIES_STORAGE_KEY = '@factory_platform_companies_v1';
-
 const collectRegisteredCompanyCodes = (users, explicitCompanies) => {
   const codeSet = new Set();
 
   (Array.isArray(explicitCompanies) ? explicitCompanies : []).forEach((c) => {
-    const normalized = normalizeCompanyCode(
-      typeof c === 'string' ? c : c?.companyCode
-    );
-    if (normalized && normalized !== 'DEFAULT_CO') {
+    const raw = typeof c === 'string' ? c : c?.companyCode;
+    const normalized = normalizeCompanyCode(raw);
+    if (raw && normalized && normalized !== 'DEFAULT_CO') {
       codeSet.add(normalized);
     }
   });
 
   (Array.isArray(users) ? users : []).forEach((u) => {
     const normalized = normalizeCompanyCode(u?.companyCode);
-    if (normalized && normalized !== 'DEFAULT_CO') {
+    if (u?.companyCode && normalized && normalized !== 'DEFAULT_CO') {
       codeSet.add(normalized);
     }
   });
@@ -46,12 +44,11 @@ const collectRegisteredCompanyCodes = (users, explicitCompanies) => {
     try {
       for (let i = 0; i < window.localStorage.length; i += 1) {
         const key = window.localStorage.key(i) || '';
-        const layoutMatch = key.match(/^@factory_platform_(.+)_layout_v1$/);
-        const logsMatch = key.match(/^@factory_platform_(.+)_logs_v1$/);
-        const dailyMatch = key.match(/^@factory_platform_(.+)_\d{4}-\d{2}-\d{2}_v1$/);
-        const rawCode = layoutMatch?.[1] || logsMatch?.[1] || dailyMatch?.[1];
-        const normalized = normalizeCompanyCode(rawCode);
-        if (normalized && normalized !== 'DEFAULT_CO') {
+        const match = key.match(
+          /^@factory_platform_(.+?)_(?:plants_v1|plant_|logs_v1)/
+        );
+        const normalized = normalizeCompanyCode(match?.[1]);
+        if (match?.[1] && normalized && normalized !== 'DEFAULT_CO') {
           codeSet.add(normalized);
         }
       }
@@ -64,13 +61,12 @@ const collectRegisteredCompanyCodes = (users, explicitCompanies) => {
 };
 
 export default function LoginScreen({ navigation }) {
-  const [isRegisterMode, setIsRegisterMode] = useState(false); // false: 로그인, true: 회원가입
+  const [isRegisterMode, setIsRegisterMode] = useState(false);
   const [registeredCompanies, setRegisteredCompanies] = useState([]);
   const [selectedLoginCompany, setSelectedLoginCompany] = useState('');
 
-  // 회원가입 전용 상태
   const [registerCompanyCode, setRegisterCompanyCode] = useState('');
-  const [role, setRole] = useState('WORKER'); // 회원가입 시에만 지정 ('WORKER' | 'ADMIN')
+  const [role, setRole] = useState('WORKER');
 
   const [userId, setUserId] = useState('');
   const [password, setPassword] = useState('');
@@ -173,17 +169,33 @@ export default function LoginScreen({ navigation }) {
       return;
     }
 
-    const accountRole = normalizeRole(matchedUser.role);
-    await moveToLayout(matchedUser.companyCode, accountRole, matchedUser.userId);
+    await moveToLayout(
+      matchedUser.companyCode,
+      normalizeRole(matchedUser.role),
+      matchedUser.userId
+    );
   };
 
   const handleRegister = async () => {
-    const normalizedCode = normalizeCompanyCode(registerCompanyCode);
+    const rawTrimmed = registerCompanyCode.trim().toUpperCase();
+    const normalizedCode = normalizeCompanyCode(rawTrimmed);
     const trimmedId = userId.trim();
     const assignedRole = normalizeRole(role);
 
-    if (!normalizedCode || normalizedCode === 'DEFAULT_CO') {
-      showAlert('입력 확인', '소속 회사 코드(예: COMP_A, POSCO_01)를 입력해주세요.');
+    if (!rawTrimmed || normalizedCode === 'DEFAULT_CO') {
+      showAlert('입력 확인', '소속 회사 코드(예: COMP_A, PLANT_01)를 입력해주세요.');
+      return;
+    }
+    if (!trimmedId) {
+      showAlert('입력 확인', '사용할 아이디를 입력해주세요.');
+      return;
+    }
+    if (password.length < 4) {
+      showAlert('입력 확인', '비밀번호는 4자 이상 입력해주세요.');
+      return;
+    }
+    if (password !== confirmPassword) {
+      showAlert('입력 확인', '비밀번호와 비밀번호 확인이 일치하지 않습니다.');
       return;
     }
 
@@ -196,25 +208,11 @@ export default function LoginScreen({ navigation }) {
     const currentCodes = collectRegisteredCompanyCodes(currentUsers, savedCompanies);
     const isExistingCompany = currentCodes.includes(normalizedCode);
 
-    // 미등록 회사 코드는 관리자(ADMIN) 회원가입일 때만 신규 회사로 등록 허용
     if (!isExistingCompany && assignedRole !== 'ADMIN') {
       showAlert(
-        '미등록 회사',
-        `'${normalizedCode}' 회사는 아직 등록되지 않았습니다. 관리자 권한으로 회원가입할 때만 새 회사를 등록할 수 있습니다.`
+        '관리자 권한 필요',
+        `'${normalizedCode}' 회사는 아직 등록되지 않았습니다. [관리자]를 선택한 뒤 가입하면 새 회사가 등록됩니다.`
       );
-      return;
-    }
-
-    if (!trimmedId) {
-      showAlert('입력 확인', '사용할 아이디를 입력해주세요.');
-      return;
-    }
-    if (password.length < 4) {
-      showAlert('입력 확인', '비밀번호는 4자 이상 입력해주세요.');
-      return;
-    }
-    if (password !== confirmPassword) {
-      showAlert('입력 확인', '비밀번호와 비밀번호 확인이 일치하지 않습니다.');
       return;
     }
 
@@ -232,9 +230,8 @@ export default function LoginScreen({ navigation }) {
       return;
     }
 
-    let updatedCodes = currentCodes;
     if (!isExistingCompany && assignedRole === 'ADMIN') {
-      updatedCodes = [...currentCodes, normalizedCode];
+      const updatedCodes = [...currentCodes, normalizedCode];
       await setJsonStorage(COMPANIES_STORAGE_KEY, updatedCodes);
       setRegisteredCompanies(updatedCodes);
       setSelectedLoginCompany(normalizedCode);
@@ -269,7 +266,7 @@ export default function LoginScreen({ navigation }) {
 
   const normalizedRegCode = normalizeCompanyCode(registerCompanyCode);
   const isRegCodeNewCompany =
-    Boolean(normalizedRegCode) &&
+    Boolean(registerCompanyCode.trim()) &&
     normalizedRegCode !== 'DEFAULT_CO' &&
     !registeredCompanies.includes(normalizedRegCode);
 
@@ -397,7 +394,11 @@ export default function LoginScreen({ navigation }) {
               </View>
 
               <Text style={styles.label}>
-                회사 코드 {role === 'ADMIN' ? '(기존 코드 선택 또는 새 코드 입력)' : '(등록된 회사 선택/입력)'} *
+                회사 코드{' '}
+                {role === 'ADMIN'
+                  ? '(기존 코드 선택 또는 새 코드 입력)'
+                  : '(등록된 회사 선택/입력)'}{' '}
+                *
               </Text>
               <TextInput
                 style={styles.input}

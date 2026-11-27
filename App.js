@@ -1,8 +1,3 @@
-/*
-npx expo start
-*/
-
-
 import React from 'react';
 import { TouchableOpacity, Text, Alert, Platform } from 'react-native';
 import { NavigationContainer } from '@react-navigation/native';
@@ -10,7 +5,6 @@ import { createNativeStackNavigator } from '@react-navigation/native-stack';
 
 import HistoryScreen from './src/screens/HistoryScreen';
 import LoginScreen from './src/screens/LoginScreen';
-import RegisterScreen from './src/screens/RegisterScreen';
 import LayoutScreen from './src/screens/LayoutScreen';
 import ChecklistScreen from './src/screens/ChecklistScreen';
 import { clearCurrentSession } from './src/utils/tenantStorage';
@@ -50,11 +44,6 @@ export default function App() {
           options={{ headerShown: false }}
         />
         <Stack.Screen
-          name="Register"
-          component={RegisterScreen}
-          options={{ title: '신규 사원 등록' }}
-        />
-        <Stack.Screen
           name="Layout"
           component={LayoutScreen}
           options={({ navigation }) => ({
@@ -63,9 +52,19 @@ export default function App() {
             headerRight: () => (
               <TouchableOpacity
                 onPress={() => handleHeaderLogout(navigation)}
-                style={{ marginRight: 8, paddingHorizontal: 10, paddingVertical: 5 }}
+                style={{
+                  marginRight: 8,
+                  paddingHorizontal: 10,
+                  paddingVertical: 5,
+                }}
               >
-                <Text style={{ color: '#e84118', fontWeight: 'bold', fontSize: 15 }}>
+                <Text
+                  style={{
+                    color: '#e84118',
+                    fontWeight: 'bold',
+                    fontSize: 15,
+                  }}
+                >
                   로그아웃
                 </Text>
               </TouchableOpacity>

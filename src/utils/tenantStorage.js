@@ -1,10 +1,7 @@
-import { Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
-const CURRENT_COMPANY_KEY = '@factory_platform_current_company_v1';
-const CURRENT_SESSION_KEY = '@factory_platform_current_session_v1';
-const CURRENT_DATE_KEY = '@factory_platform_current_date_v1';
-const DEFAULT_COMPANY_CODE = 'DEFAULT_CO';
+export const USERS_STORAGE_KEY = '@factory_platform_users_v1';
+export const COMPANIES_STORAGE_KEY = '@factory_platform_companies_v1';
 
 export const getTodayDateKey = () => {
   const now = new Date();
@@ -14,132 +11,149 @@ export const getTodayDateKey = () => {
   return `${y}-${m}-${d}`;
 };
 
-export const normalizeDateKey = (dateStr) => {
-  const cleaned = String(dateStr || '').trim();
-  if (/^\d{4}-\d{2}-\d{2}$/.test(cleaned)) {
-    return cleaned;
+export const normalizeDateKey = (rawDate) => {
+  if (!rawDate || typeof rawDate !== 'string') return getTodayDateKey();
+  const trimmed = rawDate.trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+  const parsed = new Date(trimmed);
+  if (!Number.isNaN(parsed.getTime())) {
+    const y = parsed.getFullYear();
+    const m = String(parsed.getMonth() + 1).padStart(2, '0');
+    const d = String(parsed.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
   }
   return getTodayDateKey();
 };
 
-export const normalizeCompanyCode = (code) => {
-  const cleaned = String(code || '')
+export const normalizeCompanyCode = (rawCode) => {
+  const cleaned = String(rawCode ?? '')
     .trim()
     .toUpperCase()
     .replace(/[^A-Z0-9_-]/g, '');
-  return cleaned || DEFAULT_COMPANY_CODE;
+  return cleaned || 'DEFAULT_CO';
 };
 
-export const normalizeRole = (role) => {
-  return role === 'ADMIN' ? 'ADMIN' : 'WORKER';
+export const normalizeRole = (rawRole) => {
+  return String(rawRole || '').toUpperCase() === 'ADMIN' ? 'ADMIN' : 'WORKER';
 };
 
-export const getRawStorage = async (key) => {
-  if (Platform.OS === 'web') {
-    return localStorage.getItem(key);
-  }
-  return await AsyncStorage.getItem(key);
-};
-
-export const setRawStorage = async (key, value) => {
-  if (Platform.OS === 'web') {
-    localStorage.setItem(key, value);
-  } else {
-    await AsyncStorage.setItem(key, value);
-  }
-};
-
-export const removeRawStorage = async (key) => {
-  if (Platform.OS === 'web') {
-    localStorage.removeItem(key);
-  } else {
-    await AsyncStorage.removeItem(key);
-  }
-};
-
-export const getJsonStorage = async (key, fallback = null) => {
+export const getJsonStorage = async (key, fallbackValue = null) => {
   try {
-    const raw = await getRawStorage(key);
-    return raw ? JSON.parse(raw) : fallback;
+    const raw = await AsyncStorage.getItem(key);
+    if (!raw) return fallbackValue;
+    return JSON.parse(raw);
   } catch (e) {
-    console.error('JSON 읽기 실패:', key, e);
-    return fallback;
+    console.error(`스토리지 읽기 실패 (${key}):`, e);
+    return fallbackValue;
   }
 };
 
 export const setJsonStorage = async (key, value) => {
   try {
-    await setRawStorage(key, JSON.stringify(value));
+    await AsyncStorage.setItem(key, JSON.stringify(value));
   } catch (e) {
-    console.error('JSON 쓰기 실패:', key, e);
+    console.error(`스토리지 쓰기 실패 (${key}):`, e);
   }
 };
 
-export const getCurrentCompanyCode = async () => {
-  const saved = await getRawStorage(CURRENT_COMPANY_KEY);
-  return normalizeCompanyCode(saved);
-};
-
-export const setCurrentCompanyCode = async (companyCode) => {
-  const normalized = normalizeCompanyCode(companyCode);
-  await setRawStorage(CURRENT_COMPANY_KEY, normalized);
-  return normalized;
-};
-
-export const getCurrentInspectionDate = async () => {
-  const saved = await getRawStorage(CURRENT_DATE_KEY);
-  return normalizeDateKey(saved);
-};
-
-export const setCurrentInspectionDate = async (dateStr) => {
-  const normalized = normalizeDateKey(dateStr);
-  await setRawStorage(CURRENT_DATE_KEY, normalized);
-  return normalized;
-};
-
-export const setCurrentSession = async ({ companyCode, userId = '', role = 'WORKER' }) => {
-  const normalizedCode = await setCurrentCompanyCode(companyCode);
-  const normalizedRole = normalizeRole(role);
-  const session = {
-    companyCode: normalizedCode,
-    userId: String(userId || '').trim(),
-    role: normalizedRole,
-  };
-  await setJsonStorage(CURRENT_SESSION_KEY, session);
-  return session;
-};
-
 export const getCurrentSession = async () => {
-  const saved = await getJsonStorage(CURRENT_SESSION_KEY, null);
-  const companyCode = saved?.companyCode
-    ? normalizeCompanyCode(saved.companyCode)
-    : await getCurrentCompanyCode();
+  const saved = await getJsonStorage('@factory_platform_session_v1', null);
   return {
-    companyCode,
+    companyCode: normalizeCompanyCode(saved?.companyCode),
     userId: saved?.userId || '',
     role: normalizeRole(saved?.role),
   };
 };
 
+export const setCurrentSession = async ({ companyCode, userId = '', role = 'WORKER' }) => {
+  const session = {
+    companyCode: normalizeCompanyCode(companyCode),
+    userId: String(userId || '').trim(),
+    role: normalizeRole(role),
+  };
+  await setJsonStorage('@factory_platform_session_v1', session);
+  return session;
+};
+
 export const clearCurrentSession = async () => {
-  await removeRawStorage(CURRENT_SESSION_KEY);
+  await AsyncStorage.removeItem('@factory_platform_session_v1');
 };
 
-// 회사별 도면/핀 기본 구조 키
-export const getCompanyLayoutKey = (companyCode) => {
-  const code = normalizeCompanyCode(companyCode);
-  return `@factory_platform_${code}_layout_v1`;
+export const getCurrentInspectionDate = async () => {
+  const saved = await getJsonStorage('@factory_platform_inspection_date_v1', null);
+  return normalizeDateKey(saved || getTodayDateKey());
 };
 
-// 회사 + 날짜별 구간 점검 상태 키
-export const getCompanyDailyInspectionKey = (companyCode, dateStr) => {
-  const code = normalizeCompanyCode(companyCode);
-  const dateKey = normalizeDateKey(dateStr);
-  return `@factory_platform_${code}_inspection_${dateKey}_v1`;
+export const setCurrentInspectionDate = async (dateStr) => {
+  const normalized = normalizeDateKey(dateStr);
+  await setJsonStorage('@factory_platform_inspection_date_v1', normalized);
+  return normalized;
 };
 
-// 회사별 점검 이력 로그 키
+export const getCompanyPlantsKey = (companyCode) => {
+  return `@factory_platform_${normalizeCompanyCode(companyCode)}_plants_v1`;
+};
+
+export const getCompanyLayoutKey = (companyCode, plantId = 'plant_main') => {
+  const safePlant = String(plantId || 'plant_main').replace(/[^A-Za-z0-9_-]/g, '_');
+  return `@factory_platform_${normalizeCompanyCode(companyCode)}_plant_${safePlant}_layout_v1`;
+};
+
+export const getCompanyDailyInspectionKey = (
+  companyCode,
+  dateKey,
+  plantId = 'plant_main'
+) => {
+  const safePlant = String(plantId || 'plant_main').replace(/[^A-Za-z0-9_-]/g, '_');
+  return `@factory_platform_${normalizeCompanyCode(
+    companyCode
+  )}_plant_${safePlant}_${normalizeDateKey(dateKey)}_v1`;
+};
+
 export const getCompanyLogsKey = (companyCode) => {
-  const code = normalizeCompanyCode(companyCode);
-  return `@factory_platform_${code}_logs_v1`;
+  return `@factory_platform_${normalizeCompanyCode(companyCode)}_logs_v1`;
+};
+
+export const ensureCompanyPlants = async (companyCode) => {
+  const normCode = normalizeCompanyCode(companyCode);
+  const plantsKey = getCompanyPlantsKey(normCode);
+  const existingPlants = await getJsonStorage(plantsKey, null);
+
+  if (Array.isArray(existingPlants) && existingPlants.length > 0) {
+    return existingPlants;
+  }
+
+  const legacyLayout = await getJsonStorage(`@factory_platform_${normCode}_layout_v1`, null);
+  const defaultPlant = {
+    id: 'plant_main',
+    name: '제1공장',
+    assignedWorkers: [],
+    createdAt: new Date().toISOString(),
+  };
+
+  if (legacyLayout && (legacyLayout.imageUri || (legacyLayout.zones || []).length > 0)) {
+    await setJsonStorage(getCompanyLayoutKey(normCode, defaultPlant.id), legacyLayout);
+  }
+
+  const initialPlants = [defaultPlant];
+  await setJsonStorage(plantsKey, initialPlants);
+  return initialPlants;
+};
+
+export const getCompanyWorkerIds = async (companyCode) => {
+  const normCode = normalizeCompanyCode(companyCode);
+  const users = (await getJsonStorage(USERS_STORAGE_KEY, [])) || [];
+  const workerSet = new Set();
+
+  (Array.isArray(users) ? users : []).forEach((u) => {
+    if (
+      normalizeCompanyCode(u?.companyCode) === normCode &&
+      normalizeRole(u?.role) === 'WORKER' &&
+      u?.userId
+    ) {
+      workerSet.add(String(u.userId).trim());
+    }
+  });
+
+  return Array.from(workerSet);
 };
