@@ -12,6 +12,7 @@ import {
   Platform,
   ScrollView,
 } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as ImagePicker from 'expo-image-picker';
 import { useFocusEffect } from '@react-navigation/native';
 import {
@@ -286,6 +287,75 @@ export default function LayoutScreen({ navigation, route }) {
       '공장 추가 완료',
       `'${trimmedName}' 공장이 등록되었습니다. 도면을 등록하고 점검 핀을 배치하세요.`
     );
+  };
+
+  const executeDeletePlant = async (targetPlant) => {
+    if (!isAdmin || !targetPlant) return;
+    try {
+      const plantsKey = getCompanyPlantsKey(companyCode);
+      const currentAllPlants = await ensureCompanyPlants(companyCode);
+
+      if (currentAllPlants.length <= 1) {
+        showAlert('삭제 불가', '최소 1개 이상의 공장은 유지되어야 합니다.');
+        return;
+      }
+
+      const remainingPlants = currentAllPlants.filter((p) => p.id !== targetPlant.id);
+      await setJsonStorage(plantsKey, remainingPlants);
+
+      // 해당 공장의 도면 레이아웃 및 점검 데이터 정리
+      await AsyncStorage.removeItem(getCompanyLayoutKey(companyCode, targetPlant.id));
+      await AsyncStorage.removeItem(
+        getCompanyDailyInspectionKey(companyCode, inspectionDate, targetPlant.id)
+      );
+
+      if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
+        const prefix = `@factory_platform_${companyCode}_plant_${targetPlant.id}_`;
+        const keysToRemove = [];
+        for (let i = 0; i < window.localStorage.length; i += 1) {
+          const k = window.localStorage.key(i) || '';
+          if (k.startsWith(prefix)) {
+            keysToRemove.push(k);
+          }
+        }
+        keysToRemove.forEach((k) => window.localStorage.removeItem(k));
+      }
+
+      const nextPlantId = remainingPlants[0]?.id || 'plant_main';
+      await loadLayoutData(inspectionDate, nextPlantId);
+      showAlert('삭제 완료', `'${targetPlant.name}' 공장이 삭제되었습니다.`);
+    } catch (e) {
+      console.error('공장 삭제 실패:', e);
+      showAlert('오류', '공장 삭제 중 문제가 발생했습니다.');
+    }
+  };
+
+  const handleDeletePlant = (targetPlant) => {
+    if (!isAdmin || !targetPlant) {
+      showAlert('권한 없음', '공장 삭제는 관리자만 가능합니다.');
+      return;
+    }
+
+    if (plants.length <= 1) {
+      showAlert('삭제 불가', '최소 1개 이상의 공장은 유지되어야 합니다.');
+      return;
+    }
+
+    const msg = `'${targetPlant.name}' 공장을 삭제할까요?\n해당 공장의 도면과 핀 설정도 함께 삭제됩니다.`;
+    if (Platform.OS === 'web') {
+      if (window.confirm(msg)) {
+        executeDeletePlant(targetPlant);
+      }
+    } else {
+      Alert.alert('공장 삭제 확인', msg, [
+        { text: '취소', style: 'cancel' },
+        {
+          text: '삭제',
+          style: 'destructive',
+          onPress: () => executeDeletePlant(targetPlant),
+        },
+      ]);
+    }
   };
 
   const openAssignWorkersModal = async (plant) => {
@@ -733,12 +803,21 @@ export default function LayoutScreen({ navigation, route }) {
                     : '미지정'}
                 </Text>
                 {isAdmin && (
-                  <TouchableOpacity
-                    style={styles.assignWorkerBtn}
-                    onPress={() => openAssignWorkersModal(currentPlant)}
-                  >
-                    <Text style={styles.assignWorkerBtnText}>담당 작업자 지정</Text>
-                  </TouchableOpacity>
+                  <View style={styles.plantAdminBtnGroup}>
+                    <TouchableOpacity
+                      style={styles.assignWorkerBtn}
+                      onPress={() => openAssignWorkersModal(currentPlant)}
+                    >
+                      <Text style={styles.assignWorkerBtnText}>담당 작업자 지정</Text>
+                    </TouchableOpacity>
+
+                    <TouchableOpacity
+                      style={styles.deletePlantBtn}
+                      onPress={() => handleDeletePlant(currentPlant)}
+                    >
+                      <Text style={styles.deletePlantBtnText}>공장 삭제</Text>
+                    </TouchableOpacity>
+                  </View>
                 )}
               </View>
             )}
@@ -1525,12 +1604,18 @@ const styles = StyleSheet.create({
     borderTopWidth: 1,
     borderTopColor: '#f1f2f6',
     gap: 8,
+    flexWrap: 'wrap',
   },
   assignedInfoText: {
     flex: 1,
     fontSize: 12,
     color: '#57606f',
     fontWeight: '600',
+  },
+  plantAdminBtnGroup: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
   },
   assignWorkerBtn: {
     backgroundColor: '#eef2ff',
@@ -1542,6 +1627,19 @@ const styles = StyleSheet.create({
   },
   assignWorkerBtnText: {
     color: '#3742fa',
+    fontSize: 12,
+    fontWeight: 'bold',
+  },
+  deletePlantBtn: {
+    backgroundColor: '#fff5f5',
+    borderWidth: 1,
+    borderColor: '#ff4757',
+    paddingVertical: 5,
+    paddingHorizontal: 10,
+    borderRadius: 7,
+  },
+  deletePlantBtnText: {
+    color: '#e84118',
     fontSize: 12,
     fontWeight: 'bold',
   },
